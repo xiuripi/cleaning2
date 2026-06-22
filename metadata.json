@@ -1,0 +1,6 @@
+{
+  "name": "AIS船舶轨迹清洗与可视化分析系统",
+  "description": "支持导入和对比清洗前后的船舶AIS航行数据，进行交互式航线对比、剔除异常/徘徊点、量化指标分析、航向转折点标注与报告导出功能。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
