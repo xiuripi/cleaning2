@@ -1,3 +1,4 @@
+@config "../tailwind.config.mjs";
 @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Outfit:wght@400;600;800&family=Space+Grotesk:wght@400;500;700&display=swap');
 @import "tailwindcss";
 
