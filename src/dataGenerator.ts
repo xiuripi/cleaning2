@@ -18,18 +18,21 @@ export function generateVesselMockData() {
   const berthCalls: VoyageSegment[] = [
     {
       voyage_id: "LEG-COSCO-202601",
+      voyage_name: "Shanghai-Ningbo Anchorage Case",
       mmsi: 413241000, // COSCO SHIPPING SHANGHAI
       start_time: new Date("2026-06-12T08:00:00Z"),
       end_time: new Date("2026-06-13T12:00:00Z")
     },
     {
       voyage_id: "LEG-COSCO-202602",
+      voyage_name: "Ningbo-Xiamen Direct Leg",
       mmsi: 413241000,
       start_time: new Date("2026-06-14T02:00:00Z"),
       end_time: new Date("2026-06-15T18:00:00Z")
     },
     {
       voyage_id: "LEG-MAERSK-202601",
+      voyage_name: "East China Sea Holding Pattern",
       mmsi: 413999123, // MAERSK PEKIND
       start_time: new Date("2026-06-13T04:00:00Z"),
       end_time: new Date("2026-06-14T10:00:00Z")

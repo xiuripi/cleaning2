@@ -20,9 +20,39 @@ export interface AISPoint {
 
 export interface VoyageSegment {
   voyage_id: string; // leg_uuid
+  voyage_name?: string;
   mmsi: string | number;
   start_time: Date;
   end_time: Date;
+}
+
+export interface VoyageWanderingSegment {
+  wanderingStart?: Date;
+  wanderingEnd?: Date;
+  durationMinutes: number;
+  durationSeconds: number;
+  pointCount: number;
+  maxRegressMeters: number;
+  avgRegressMeters: number;
+  maxProjectionMeters: number;
+}
+
+export interface VoyageAnalysisResult {
+  voyage_id: string;
+  voyage_name: string;
+  mmsi: string | number;
+  start_time: Date;
+  end_time: Date;
+  wanderingSegments: VoyageWanderingSegment[];
+  totalWanderingDurationMinutes: number;
+  totalWanderingDurationSeconds: number;
+  totalWanderingPointCount: number;
+  maxRegressMeters: number;
+  avgRegressMeters: number;
+  maxProjectionMeters: number;
+  turningPointIndex?: number;
+  turningPointTime?: Date;
+  maxTurningAngleDeg?: number;
 }
 
 export interface TrajectoryAnnotation {
@@ -39,6 +69,7 @@ export interface TrajectoryAnnotation {
 export interface CleaningMetrics {
   mmsi: string | number;
   voyageId: string;
+  voyageName?: string;
   originalPointsCount: number;
   cleanedPointsCount: number;
   deletedPointsCount: number;
@@ -50,6 +81,8 @@ export interface CleaningMetrics {
   speedIncreasePercent: number;
   maxTurningAngleDeg?: number;
   turningPointIndex?: number;
+  turningPointTime?: Date;
   wanderingStartTime?: Date;
   wanderingEndTime?: Date;
+  metricsSource?: 'computed' | 'uploaded_results' | 'hybrid';
 }

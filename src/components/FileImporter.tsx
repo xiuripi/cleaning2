@@ -5,7 +5,12 @@
 
 import React, { useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { AISPoint, VoyageSegment } from '../types';
+import {
+  AISPoint,
+  VoyageAnalysisResult,
+  VoyageSegment,
+  VoyageWanderingSegment,
+} from '../types';
 import { Upload, FileCode, CheckCircle, AlertTriangle, HelpCircle, Loader2 } from 'lucide-react';
 
 interface FileImporterProps {
@@ -13,13 +18,46 @@ interface FileImporterProps {
     originalPoints: AISPoint[];
     berthCalls: VoyageSegment[];
     importedCleanedPoints?: AISPoint[];
+    uploadedVoyageAnalyses?: VoyageAnalysisResult[];
   }) => void;
 }
 
-type ImportFileType = 'original' | 'berth' | 'cleaned';
+type ImportFileType = 'original' | 'berth' | 'cleaned' | 'analysis';
+
+type ImportedDataState = {
+  berthCalls: VoyageSegment[];
+  originalPoints: AISPoint[];
+  cleanedPoints: AISPoint[];
+  voyageAnalyses: VoyageAnalysisResult[];
+};
+
+type PointParseResult = {
+  points: AISPoint[];
+  importedRows: number;
+  skippedRows: number;
+  truncated: boolean;
+};
+
+type BerthParseResult = {
+  berths: VoyageSegment[];
+  importedRows: number;
+  skippedRows: number;
+  truncated: boolean;
+};
+
+type AnalysisParseResult = {
+  analyses: VoyageAnalysisResult[];
+  berthsDerived: VoyageSegment[];
+  importedRows: number;
+  skippedRows: number;
+  truncated: boolean;
+};
+
+type ParseResult = PointParseResult | BerthParseResult | AnalysisParseResult;
 
 const MAX_POINT_IMPORT_ROWS = 150000;
 const MAX_BERTH_IMPORT_ROWS = 50000;
+const MAX_ANALYSIS_IMPORT_ROWS = 250000;
 
 export default function FileImporter({ onDataImported }: FileImporterProps) {
   const [loading, setLoading] = useState(false);
@@ -28,15 +66,13 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
   const [berthCount, setBerthCount] = useState(0);
   const [originalCount, setOriginalCount] = useState(0);
   const [cleanedCount, setCleanedCount] = useState(0);
+  const [analysisCount, setAnalysisCount] = useState(0);
 
-  const importedDataRef = useRef<{
-    berthCalls: VoyageSegment[];
-    originalPoints: AISPoint[];
-    cleanedPoints: AISPoint[];
-  }>({
+  const importedDataRef = useRef<ImportedDataState>({
     berthCalls: [],
     originalPoints: [],
     cleanedPoints: [],
+    voyageAnalyses: [],
   });
 
   const normalizeColumnName = (key: string) =>
@@ -90,6 +126,25 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
     return row;
   };
 
+  const parseDateValue = (value: unknown) => {
+    if (value === undefined || value === null || String(value).trim() === '') {
+      return undefined;
+    }
+    const parsed = new Date(String(value));
+    if (Number.isNaN(parsed.getTime())) {
+      return undefined;
+    }
+    return parsed;
+  };
+
+  const parseNumberValue = (value: unknown, fallback = 0) => {
+    if (value === undefined || value === null || String(value).trim() === '') {
+      return fallback;
+    }
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+
   const parsePointRow = (rawRow: Record<string, unknown>, rowIndex: number): AISPoint | null => {
     const row = normalizeKeys(rawRow);
 
@@ -105,14 +160,14 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
     if (timeVal === undefined || timeVal === null || String(timeVal).trim() === '') return null;
     if (lonVal === undefined || lonVal === null || latVal === undefined || latVal === null) return null;
 
-    const postime = new Date(String(timeVal));
-    const lon = Number(lonVal);
-    const lat = Number(latVal);
-    const sog = Number(sogVal);
-    const cog = Number(cogVal);
-    const heading = Number(headingVal);
+    const postime = parseDateValue(timeVal);
+    const lon = parseNumberValue(lonVal, Number.NaN);
+    const lat = parseNumberValue(latVal, Number.NaN);
+    const sog = parseNumberValue(sogVal, 0);
+    const cog = parseNumberValue(cogVal, 0);
+    const heading = parseNumberValue(headingVal, 0);
 
-    if (Number.isNaN(postime.getTime()) || !Number.isFinite(lon) || !Number.isFinite(lat)) {
+    if (!postime || !Number.isFinite(lon) || !Number.isFinite(lat)) {
       return null;
     }
 
@@ -121,9 +176,9 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
       postime,
       lon,
       lat,
-      sog: Number.isFinite(sog) ? sog : 0,
-      cog: Number.isFinite(cog) ? cog : 0,
-      heading: Number.isFinite(heading) ? heading : 0,
+      sog,
+      cog,
+      heading,
       originalIndex: rowIndex,
     };
   };
@@ -133,34 +188,204 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
 
     const mmsi = row.mmsi;
     const voyageId = row.leg_uuid ?? row.voyage_id ?? row.id ?? `leg_${rowIndex}`;
+    const voyageName = row.voyage_name ?? row.leg_name ?? row.route_name ?? row.name ?? row.voyage;
     const startVal = row.leg_start_postime ?? row.start_time ?? row.start;
     const endVal = row.leg_end_postime ?? row.end_time ?? row.end;
 
+    const startTime = parseDateValue(startVal);
+    const endTime = parseDateValue(endVal);
+
     if (mmsi === undefined || mmsi === null || String(mmsi).trim() === '') return null;
-    if (startVal === undefined || startVal === null || endVal === undefined || endVal === null) return null;
-
-    const startTime = new Date(String(startVal));
-    const endTime = new Date(String(endVal));
-
-    if (Number.isNaN(startTime.getTime()) || Number.isNaN(endTime.getTime())) {
-      return null;
-    }
+    if (!startTime || !endTime) return null;
 
     return {
       mmsi: String(mmsi).trim(),
       voyage_id: String(voyageId).trim(),
+      voyage_name: voyageName ? String(voyageName).trim() : undefined,
       start_time: startTime,
       end_time: endTime,
     };
   };
 
-  const parseCsvFile = async (file: File, type: ImportFileType) => {
+  const parseTurningPointInfo = (value: unknown) => {
+    if (value === undefined || value === null || String(value).trim() === '') {
+      return {};
+    }
+
+    const text = String(value);
+    const indexMatch = text.match(/index=(\d+)/i);
+    const timeMatch = text.match(/time=([^,]+)/i);
+    const angleMatch = text.match(/angle_change=([0-9.]+)/i);
+
+    return {
+      turningPointIndex: indexMatch ? Number(indexMatch[1]) : undefined,
+      turningPointTime: timeMatch ? parseDateValue(timeMatch[1].trim()) : undefined,
+      maxTurningAngleDeg: angleMatch ? Number(angleMatch[1]) : undefined,
+    };
+  };
+
+  const parseAnalysisRows = (rows: Record<string, unknown>[], maxRows: number): AnalysisParseResult => {
+    type MutableAggregate = {
+      voyage_id: string;
+      voyage_name: string;
+      mmsi: string | number;
+      start_time: Date;
+      end_time: Date;
+      wanderingSegments: VoyageWanderingSegment[];
+      totalWanderingDurationMinutes: number;
+      totalWanderingDurationSeconds: number;
+      totalWanderingPointCount: number;
+      maxRegressMeters: number;
+      weightedRegressAccumulator: number;
+      weightedRegressWeight: number;
+      maxProjectionMeters: number;
+      turningPointIndex?: number;
+      turningPointTime?: Date;
+      maxTurningAngleDeg?: number;
+    };
+
+    const aggregates = new Map<string, MutableAggregate>();
+    let importedRows = 0;
+    let skippedRows = 0;
+    let truncated = false;
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = normalizeKeys(rows[i]);
+      const voyageNameRaw = row.voyage_name ?? row.voyage_id ?? row.leg_uuid ?? row.id;
+      const mmsi = row.mmsi;
+      const voyageStart = parseDateValue(row.voyage_start ?? row.start_time ?? row.start);
+      const voyageEnd = parseDateValue(row.voyage_end ?? row.end_time ?? row.end);
+
+      if (!voyageNameRaw || mmsi === undefined || mmsi === null || !voyageStart || !voyageEnd) {
+        skippedRows++;
+        continue;
+      }
+
+      const voyageName = String(voyageNameRaw).trim();
+      const aggregateKey = `${String(mmsi).trim()}__${voyageName}__${voyageStart.toISOString()}__${voyageEnd.toISOString()}`;
+
+      if (!aggregates.has(aggregateKey)) {
+        aggregates.set(aggregateKey, {
+          voyage_id: voyageName,
+          voyage_name: voyageName,
+          mmsi: String(mmsi).trim(),
+          start_time: voyageStart,
+          end_time: voyageEnd,
+          wanderingSegments: [],
+          totalWanderingDurationMinutes: 0,
+          totalWanderingDurationSeconds: 0,
+          totalWanderingPointCount: 0,
+          maxRegressMeters: 0,
+          weightedRegressAccumulator: 0,
+          weightedRegressWeight: 0,
+          maxProjectionMeters: 0,
+        });
+      }
+
+      const aggregate = aggregates.get(aggregateKey)!;
+      const pointCount = parseNumberValue(row.point_count, 0);
+      const durationMinutes = parseNumberValue(row.duration_minutes, 0);
+      const durationSeconds = parseNumberValue(row.duration_seconds, 0);
+      const maxRegressMeters = parseNumberValue(row.max_regress_meters, 0);
+      const avgRegressMeters = parseNumberValue(row.avg_regress_meters, 0);
+      const maxProjectionMeters = parseNumberValue(row.max_projection_meters, 0);
+      const wanderingStart = parseDateValue(row.wandering_start);
+      const wanderingEnd = parseDateValue(row.wandering_end);
+
+      if (pointCount > 0 || durationSeconds > 0 || wanderingStart || wanderingEnd) {
+        aggregate.wanderingSegments.push({
+          wanderingStart,
+          wanderingEnd,
+          durationMinutes,
+          durationSeconds,
+          pointCount,
+          maxRegressMeters,
+          avgRegressMeters,
+          maxProjectionMeters,
+        });
+      }
+
+      aggregate.totalWanderingDurationMinutes += durationMinutes;
+      aggregate.totalWanderingDurationSeconds += durationSeconds;
+      aggregate.totalWanderingPointCount += pointCount;
+      aggregate.maxRegressMeters = Math.max(aggregate.maxRegressMeters, maxRegressMeters);
+      aggregate.maxProjectionMeters = Math.max(aggregate.maxProjectionMeters, maxProjectionMeters);
+      aggregate.weightedRegressAccumulator += avgRegressMeters * Math.max(pointCount, 1);
+      aggregate.weightedRegressWeight += Math.max(pointCount, 1);
+
+      const turningInfo = parseTurningPointInfo(row.turning_point_info);
+      if (turningInfo.turningPointIndex !== undefined) {
+        aggregate.turningPointIndex = turningInfo.turningPointIndex;
+      }
+      if (turningInfo.turningPointTime) {
+        aggregate.turningPointTime = turningInfo.turningPointTime;
+      }
+      if (turningInfo.maxTurningAngleDeg !== undefined) {
+        aggregate.maxTurningAngleDeg = turningInfo.maxTurningAngleDeg;
+      }
+
+      importedRows++;
+      if (importedRows >= maxRows) {
+        truncated = true;
+        break;
+      }
+    }
+
+    const analyses: VoyageAnalysisResult[] = Array.from(aggregates.values()).map((aggregate) => ({
+      voyage_id: aggregate.voyage_id,
+      voyage_name: aggregate.voyage_name,
+      mmsi: aggregate.mmsi,
+      start_time: aggregate.start_time,
+      end_time: aggregate.end_time,
+      wanderingSegments: aggregate.wanderingSegments,
+      totalWanderingDurationMinutes: aggregate.totalWanderingDurationMinutes,
+      totalWanderingDurationSeconds: aggregate.totalWanderingDurationSeconds,
+      totalWanderingPointCount: aggregate.totalWanderingPointCount,
+      maxRegressMeters: aggregate.maxRegressMeters,
+      avgRegressMeters:
+        aggregate.weightedRegressWeight > 0
+          ? aggregate.weightedRegressAccumulator / aggregate.weightedRegressWeight
+          : 0,
+      maxProjectionMeters: aggregate.maxProjectionMeters,
+      turningPointIndex: aggregate.turningPointIndex,
+      turningPointTime: aggregate.turningPointTime,
+      maxTurningAngleDeg: aggregate.maxTurningAngleDeg,
+    }));
+
+    const berthsDerived: VoyageSegment[] = analyses.map((analysis) => ({
+      voyage_id: analysis.voyage_id,
+      voyage_name: analysis.voyage_name,
+      mmsi: analysis.mmsi,
+      start_time: analysis.start_time,
+      end_time: analysis.end_time,
+    }));
+
+    if (analyses.length === 0) {
+      throw new Error('没有解析出有效的徘徊分析结果。请检查是否包含 voyage_name、mmsi、voyage_start、voyage_end 等列。');
+    }
+
+    return {
+      analyses,
+      berthsDerived,
+      importedRows,
+      skippedRows,
+      truncated,
+    };
+  };
+
+  const parseCsvFile = async (file: File, type: ImportFileType): Promise<ParseResult> => {
     const reader = file.stream().getReader();
     const decoder = new TextDecoder('utf-8');
-    const maxRows = type === 'berth' ? MAX_BERTH_IMPORT_ROWS : MAX_POINT_IMPORT_ROWS;
+    const maxRows =
+      type === 'berth'
+        ? MAX_BERTH_IMPORT_ROWS
+        : type === 'analysis'
+          ? MAX_ANALYSIS_IMPORT_ROWS
+          : MAX_POINT_IMPORT_ROWS;
 
-    const points: AISPoint[] = [];
-    const berths: VoyageSegment[] = [];
+    const pointRows: AISPoint[] = [];
+    const berthRows: VoyageSegment[] = [];
+    const analysisRows: Record<string, unknown>[] = [];
     let importedRows = 0;
     let skippedRows = 0;
     let rowIndex = 0;
@@ -177,18 +402,22 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
       }
 
       const row = buildRowObject(headers, splitCsvLine(rawLine));
+
       if (type === 'berth') {
         const parsed = parseBerthRow(row, rowIndex);
         if (parsed) {
-          berths.push(parsed);
+          berthRows.push(parsed);
           importedRows++;
         } else {
           skippedRows++;
         }
+      } else if (type === 'analysis') {
+        analysisRows.push(row);
+        importedRows++;
       } else {
         const parsed = parsePointRow(row, rowIndex);
         if (parsed) {
-          points.push(parsed);
+          pointRows.push(parsed);
           importedRows++;
         } else {
           skippedRows++;
@@ -233,21 +462,30 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
     }
 
     if (type === 'berth') {
-      if (berths.length === 0) {
+      if (berthRows.length === 0) {
         throw new Error('没有解析出有效航段。请检查是否包含 mmsi、leg_uuid/voyage_id、leg_start_postime、leg_end_postime。');
       }
-
-      return { berths, importedRows, skippedRows, truncated };
+      return { berths: berthRows, importedRows, skippedRows, truncated };
     }
 
-    if (points.length === 0) {
+    if (type === 'analysis') {
+      const analysisResult = parseAnalysisRows(analysisRows, maxRows);
+      return {
+        ...analysisResult,
+        importedRows,
+        skippedRows: skippedRows + analysisResult.skippedRows,
+        truncated,
+      };
+    }
+
+    if (pointRows.length === 0) {
       throw new Error('没有解析出有效 AIS 轨迹点。请检查是否包含 mmsi、postime、lon、lat、sog 等列。');
     }
 
-    return { points, importedRows, skippedRows, truncated };
+    return { points: pointRows, importedRows, skippedRows, truncated };
   };
 
-  const parseWorkbookFile = async (file: File, type: ImportFileType) => {
+  const parseWorkbookFile = async (file: File, type: ImportFileType): Promise<ParseResult> => {
     const workbook = XLSX.read(await file.arrayBuffer(), {
       type: 'array',
       cellDates: true,
@@ -255,7 +493,12 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
     const firstSheetName = workbook.SheetNames[0];
     const worksheet = workbook.Sheets[firstSheetName];
     const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, { defval: '' });
-    const maxRows = type === 'berth' ? MAX_BERTH_IMPORT_ROWS : MAX_POINT_IMPORT_ROWS;
+    const maxRows =
+      type === 'berth'
+        ? MAX_BERTH_IMPORT_ROWS
+        : type === 'analysis'
+          ? MAX_ANALYSIS_IMPORT_ROWS
+          : MAX_POINT_IMPORT_ROWS;
 
     if (json.length === 0) {
       throw new Error('工作表为空，没有可导入的数据。');
@@ -288,6 +531,19 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
       return { berths, importedRows, skippedRows, truncated };
     }
 
+    if (type === 'analysis') {
+      const slice = json.slice(0, maxRows);
+      importedRows = slice.length;
+      truncated = json.length > maxRows;
+      const analysisResult = parseAnalysisRows(slice, maxRows);
+      return {
+        ...analysisResult,
+        importedRows,
+        skippedRows: analysisResult.skippedRows,
+        truncated,
+      };
+    }
+
     const points: AISPoint[] = [];
     for (let i = 0; i < json.length; i++) {
       const parsed = parsePointRow(json[i], i);
@@ -317,16 +573,24 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
     truncated: boolean,
     file: File,
   ) => {
-    const label = type === 'original'
-      ? '原始 AIS'
-      : type === 'cleaned'
-        ? '清洗后 AIS'
-        : '航段参考';
+    const label =
+      type === 'original'
+        ? '原始 AIS'
+        : type === 'cleaned'
+          ? '清洗后 AIS'
+          : type === 'analysis'
+            ? '徘徊分析汇总'
+            : '航段参考';
 
     let message = `成功导入 ${label} ${formatCount(importedRows)} 条记录。`;
 
     if (truncated) {
-      const limit = type === 'berth' ? MAX_BERTH_IMPORT_ROWS : MAX_POINT_IMPORT_ROWS;
+      const limit =
+        type === 'berth'
+          ? MAX_BERTH_IMPORT_ROWS
+          : type === 'analysis'
+            ? MAX_ANALYSIS_IMPORT_ROWS
+            : MAX_POINT_IMPORT_ROWS;
       message += ` 文件较大（${formatSizeMb(file.size)} MB），为保证浏览器可用性，仅加载前 ${formatCount(limit)} 条。`;
     }
 
@@ -351,13 +615,21 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
         ? await parseCsvFile(file, type)
         : await parseWorkbookFile(file, type);
 
-      const nextData = {
+      const nextData: ImportedDataState = {
         berthCalls: importedDataRef.current.berthCalls,
         originalPoints: importedDataRef.current.originalPoints,
         cleanedPoints: importedDataRef.current.cleanedPoints,
+        voyageAnalyses: importedDataRef.current.voyageAnalyses,
       };
 
-      if ('berths' in result) {
+      if ('analyses' in result) {
+        nextData.voyageAnalyses = result.analyses;
+        nextData.berthCalls = result.berthsDerived;
+        importedDataRef.current.voyageAnalyses = result.analyses;
+        importedDataRef.current.berthCalls = result.berthsDerived;
+        setAnalysisCount(result.analyses.length);
+        setBerthCount(result.berthsDerived.length);
+      } else if ('berths' in result) {
         nextData.berthCalls = result.berths;
         importedDataRef.current.berthCalls = result.berths;
         setBerthCount(result.berths.length);
@@ -375,6 +647,7 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
         originalPoints: nextData.originalPoints,
         berthCalls: nextData.berthCalls,
         importedCleanedPoints: nextData.cleanedPoints.length > 0 ? nextData.cleanedPoints : undefined,
+        uploadedVoyageAnalyses: nextData.voyageAnalyses.length > 0 ? nextData.voyageAnalyses : undefined,
       });
 
       setSuccessMsg(
@@ -403,7 +676,7 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
             SELF-SERVICE AIS LOADER / AIS DATA IMPORT
           </h3>
           <p className="text-xs text-slate-500">
-            支持 CSV / XLSX。超大原始 CSV 会自动分段读取，并在必要时做安全截断，避免浏览器直接卡死。
+            支持 CSV / XLSX。原始 AIS、航段、清洗结果和徘徊汇总结果都可以分别上传，供页面直接检索。
           </p>
         </div>
 
@@ -415,8 +688,8 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
         )}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="border border-slate-200 rounded p-4 bg-slate-50/60 relative group transition hover:border-sky-300">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="border border-slate-200 rounded p-4 bg-slate-50/60 transition hover:border-sky-300">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5 font-mono">
               <FileCode className="w-3.5 h-3.5 text-sky-600" />
@@ -424,14 +697,14 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
             </span>
             {originalCount > 0 ? (
               <span className="text-[10px] bg-sky-50 text-sky-700 border border-sky-200 font-semibold font-mono px-2 py-0.5 rounded">
-                LOADED: {formatCount(originalCount)} ROWS
+                LOADED: {formatCount(originalCount)}
               </span>
             ) : (
               <span className="text-[10px] text-slate-400 font-mono">PENDING</span>
             )}
           </div>
           <p className="text-[10px] text-slate-500 mb-3 leading-relaxed">
-            需要至少包含 <code>mmsi</code>, <code>postime</code>, <code>lon</code>, <code>lat</code>, <code>sog</code>。
+            至少包含 <code>mmsi</code>, <code>postime</code>, <code>lon</code>, <code>lat</code>, <code>sog</code>。
           </p>
           <input
             type="file"
@@ -441,7 +714,7 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
           />
         </div>
 
-        <div className="border border-slate-200 rounded p-4 bg-slate-50/60 relative group transition hover:border-amber-400">
+        <div className="border border-slate-200 rounded p-4 bg-slate-50/60 transition hover:border-amber-400">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5 font-mono">
               <FileCode className="w-3.5 h-3.5 text-amber-600" />
@@ -449,14 +722,14 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
             </span>
             {berthCount > 0 ? (
               <span className="text-[10px] bg-amber-50 text-amber-700 border border-amber-200 font-semibold font-mono px-2 py-0.5 rounded">
-                LOADED: {formatCount(berthCount)} SEGS
+                LOADED: {formatCount(berthCount)}
               </span>
             ) : (
               <span className="text-[10px] text-slate-400 font-mono">PENDING</span>
             )}
           </div>
           <p className="text-[10px] text-slate-500 mb-3 leading-relaxed">
-            用于给轨迹切航段。建议包含 <code>mmsi</code>, <code>leg_uuid</code>, <code>leg_start_postime</code>, <code>leg_end_postime</code>。
+            用于划分航段。建议包含 <code>mmsi</code>, <code>leg_uuid</code>, <code>leg_start_postime</code>, <code>leg_end_postime</code>。
           </p>
           <input
             type="file"
@@ -466,7 +739,7 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
           />
         </div>
 
-        <div className="border border-slate-200 rounded p-4 bg-slate-50/60 relative group transition hover:border-emerald-400">
+        <div className="border border-slate-200 rounded p-4 bg-slate-50/60 transition hover:border-emerald-400">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5 font-mono">
               <FileCode className="w-3.5 h-3.5 text-emerald-600" />
@@ -474,19 +747,44 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
             </span>
             {cleanedCount > 0 ? (
               <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold font-mono px-2 py-0.5 rounded">
-                COMPARE: {formatCount(cleanedCount)} ROWS
+                COMPARE: {formatCount(cleanedCount)}
               </span>
             ) : (
               <span className="text-[10px] text-slate-400 font-mono">OPTIONAL</span>
             )}
           </div>
           <p className="text-[10px] text-slate-500 mb-3 leading-relaxed">
-            可选。如果不上传，页面会直接使用内置的轨迹清洗逻辑做对比。
+            可选。不上传时，页面会直接使用内置轨迹清洗逻辑做对比。
           </p>
           <input
             type="file"
             accept=".xlsx,.xls,.csv"
             onChange={(event) => handleFileUpload(event, 'cleaned')}
+            className="block w-full text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded file:border file:border-slate-300 file:text-[10px] file:font-semibold file:bg-white file:text-slate-700 hover:file:bg-slate-50 cursor-pointer transition"
+          />
+        </div>
+
+        <div className="border border-slate-200 rounded p-4 bg-slate-50/60 transition hover:border-violet-400">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5 font-mono">
+              <FileCode className="w-3.5 h-3.5 text-violet-600" />
+              4. 徘徊结果汇总
+            </span>
+            {analysisCount > 0 ? (
+              <span className="text-[10px] bg-violet-50 text-violet-700 border border-violet-200 font-semibold font-mono px-2 py-0.5 rounded">
+                ANALYSIS: {formatCount(analysisCount)}
+              </span>
+            ) : (
+              <span className="text-[10px] text-slate-400 font-mono">OPTIONAL</span>
+            )}
+          </div>
+          <p className="text-[10px] text-slate-500 mb-3 leading-relaxed">
+            直接提供航段徘徊起止、持续时间、点数和转折点信息。建议包含 <code>voyage_name</code>, <code>voyage_start</code>, <code>voyage_end</code>, <code>turning_point_info</code>。
+          </p>
+          <input
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={(event) => handleFileUpload(event, 'analysis')}
             className="block w-full text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded file:border file:border-slate-300 file:text-[10px] file:font-semibold file:bg-white file:text-slate-700 hover:file:bg-slate-50 cursor-pointer transition"
           />
         </div>
@@ -509,7 +807,7 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
       <div className="mt-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[10px] text-slate-550 font-mono tracking-wide uppercase">
         <span className="flex items-center gap-1">
           <HelpCircle className="w-3 h-3 text-sky-600" />
-          Large CSV files are auto-capped at {formatCount(MAX_POINT_IMPORT_ROWS)} AIS rows per import.
+          Large CSV files are auto-capped for browser safety. Uploaded analysis files are treated as external ground truth metadata.
         </span>
         <span>
           ENGINE STATUS: <b className="text-sky-700">STREAM PARSER ONLINE</b>

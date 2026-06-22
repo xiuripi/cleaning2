@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { AISPoint, VoyageSegment, TrajectoryAnnotation, CleaningMetrics } from './types';
+import { AISPoint, VoyageAnalysisResult, VoyageSegment, TrajectoryAnnotation, CleaningMetrics } from './types';
 import { generateVesselMockData, calculateMetrics } from './dataGenerator';
 import { cleanAISRoute, CleaningParameters, getProjectionDetails, ProjectionAnalysisResult } from './utils/cleanEngine';
 import TrajectoryMap from './components/TrajectoryMap';
@@ -33,7 +33,8 @@ import {
   ChevronUp,
   Eye,
   Activity,
-  TrendingDown
+  TrendingDown,
+  Search
 } from 'lucide-react';
 
 export default function App() {
@@ -45,11 +46,13 @@ export default function App() {
   // Custom uploaded state or override state
   const [isUsingDemoData, setIsUsingDemoData] = useState<boolean>(true);
   const [importedCleanedPoints, setImportedCleanedPoints] = useState<AISPoint[] | undefined>(undefined);
+  const [uploadedVoyageAnalyses, setUploadedVoyageAnalyses] = useState<VoyageAnalysisResult[] | undefined>(undefined);
 
   // 2. Interactive Selection State
   const [selectedMmsi, setSelectedMmsi] = useState<string | number>(413241000);
   const [selectedVoyageId, setSelectedVoyageId] = useState<string>("LEG-COSCO-202601");
   const [mmsiSearchInput, setMmsiSearchInput] = useState<string>("");
+  const [selectedVoyageNameInput, setSelectedVoyageNameInput] = useState<string>("Shanghai-Ningbo Anchorage Case");
   
   // Filtering scope (points of selected voyage mmsi)
   const [timeMinSlider, setTimeMinSlider] = useState<number>(0);
@@ -111,6 +114,14 @@ export default function App() {
   const [mmsiSuggestions, setMmsiSuggestions] = useState<string[]>([]);
   const [hoveredPointInfo, setHoveredPointInfo] = useState<AISPoint | null>(null);
 
+  const selectVoyageSegment = (voyage: VoyageSegment) => {
+    setSelectedMmsi(voyage.mmsi);
+    setMmsiSearchInput(String(voyage.mmsi));
+    setSelectedVoyageId(voyage.voyage_id);
+    setSelectedVoyageNameInput(voyage.voyage_name || voyage.voyage_id);
+    setMmsiSuggestions([]);
+  };
+
   // Save annotations to localStorage
   useEffect(() => {
     localStorage.setItem('ais_trajectory_annotations', JSON.stringify(annotations));
@@ -121,21 +132,23 @@ export default function App() {
     originalPoints: AISPoint[];
     berthCalls: VoyageSegment[];
     importedCleanedPoints?: AISPoint[];
+    uploadedVoyageAnalyses?: VoyageAnalysisResult[];
   }) => {
     setIsUsingDemoData(false);
     setOriginalPoints(data.originalPoints);
     setBerthCalls(data.berthCalls);
     setImportedCleanedPoints(data.importedCleanedPoints);
+    setUploadedVoyageAnalyses(data.uploadedVoyageAnalyses);
 
     // Auto-select first found vessel
     if (data.berthCalls.length > 0) {
-      const firstMmsi = data.berthCalls[0].mmsi;
-      setSelectedMmsi(firstMmsi);
-      setSelectedVoyageId(data.berthCalls[0].voyage_id);
+      selectVoyageSegment(data.berthCalls[0]);
     } else if (data.originalPoints.length > 0) {
       const firstMmsi = data.originalPoints[0].mmsi;
       setSelectedMmsi(firstMmsi);
+      setMmsiSearchInput(String(firstMmsi));
       setSelectedVoyageId('imported_all');
+      setSelectedVoyageNameInput('All Imported Points');
     }
     setErrorAlert(null);
   };
@@ -162,6 +175,21 @@ export default function App() {
     }
   }, [mmsiSearchInput, mmsiList]);
 
+  const voyageNameSuggestions = useMemo(() => {
+    const query = selectedVoyageNameInput.trim().toLowerCase();
+    if (!query || berthCalls.length === 0) {
+      return [];
+    }
+
+    return berthCalls
+      .filter(v => {
+        const voyageName = v.voyage_name?.toLowerCase() || '';
+        const voyageId = v.voyage_id.toLowerCase();
+        return voyageName.includes(query) || voyageId.includes(query);
+      })
+      .slice(0, 8);
+  }, [berthCalls, selectedVoyageNameInput]);
+
   // 6. Get Voyages belonging to the selected MMSI
   const voyagesForSelectedMmsi = useMemo(() => {
     const subset = berthCalls.filter(b => String(b.mmsi) === String(selectedMmsi));
@@ -169,6 +197,7 @@ export default function App() {
     if (subset.length === 0) {
       return [{
         voyage_id: 'default_slice_all',
+        voyage_name: 'All Imported Points',
         mmsi: selectedMmsi,
         start_time: new Date('2020-01-01T00:00:00Z'),
         end_time: new Date('2030-01-01T00:00:00Z')
@@ -186,6 +215,28 @@ export default function App() {
       }
     }
   }, [selectedMmsi, voyagesForSelectedMmsi]);
+
+  const selectedUploadedAnalysis = useMemo(() => {
+    if (!uploadedVoyageAnalyses || uploadedVoyageAnalyses.length === 0) return null;
+    const selectedVoyage = voyagesForSelectedMmsi.find(v => v.voyage_id === selectedVoyageId);
+    return uploadedVoyageAnalyses.find(analysis => {
+      const sameMmsi = String(analysis.mmsi) === String(selectedMmsi);
+      const sameVoyageId = analysis.voyage_id === selectedVoyageId;
+      const sameTimeRange = selectedVoyage
+        ? analysis.start_time.getTime() === selectedVoyage.start_time.getTime()
+          && analysis.end_time.getTime() === selectedVoyage.end_time.getTime()
+        : false;
+
+      return sameMmsi && (sameVoyageId || sameTimeRange);
+    }) || null;
+  }, [selectedMmsi, selectedVoyageId, uploadedVoyageAnalyses, voyagesForSelectedMmsi]);
+
+  useEffect(() => {
+    const selectedVoyage = voyagesForSelectedMmsi.find(v => v.voyage_id === selectedVoyageId);
+    if (selectedVoyage) {
+      setSelectedVoyageNameInput(selectedVoyage.voyage_name || selectedVoyage.voyage_id);
+    }
+  }, [selectedVoyageId, voyagesForSelectedMmsi]);
 
   // 7. Extract the exact segment for comparative modeling
   const activeVoyagePoints = useMemo(() => {
@@ -268,11 +319,69 @@ export default function App() {
     return cleanAISRoute(originalPointsSubset, cleanParams);
   }, [originalPointsSubset, cleanParams, importedCleanedPoints, selectedMmsi, selectedVoyageId, voyagesForSelectedMmsi]);
 
+  const isFullVoyageSlice = timeMinSlider === 0 && timeMaxSlider === 100;
+
   // 9. Quantitative performance indices
   const metrics: CleaningMetrics | null = useMemo(() => {
     if (originalWithWanderingMarked.length === 0 || cleanedPoints.length === 0) return null;
-    return calculateMetrics(originalWithWanderingMarked, cleanedPoints);
-  }, [originalWithWanderingMarked, cleanedPoints]);
+
+    const computedMetrics = calculateMetrics(originalWithWanderingMarked, cleanedPoints);
+    computedMetrics.voyageId = selectedVoyageId;
+    computedMetrics.voyageName = voyagesForSelectedMmsi.find(v => v.voyage_id === selectedVoyageId)?.voyage_name;
+    computedMetrics.metricsSource = 'computed';
+
+    if (!selectedUploadedAnalysis || !isFullVoyageSlice) {
+      return computedMetrics;
+    }
+
+    const wanderingStarts = selectedUploadedAnalysis.wanderingSegments
+      .map(segment => segment.wanderingStart)
+      .filter((value): value is Date => value instanceof Date);
+    const wanderingEnds = selectedUploadedAnalysis.wanderingSegments
+      .map(segment => segment.wanderingEnd)
+      .filter((value): value is Date => value instanceof Date);
+
+    const originalDurationSeconds = Math.max(
+      0,
+      (selectedUploadedAnalysis.end_time.getTime() - selectedUploadedAnalysis.start_time.getTime()) / 1000,
+    );
+    const cleanedDurationSeconds = Math.max(
+      0,
+      originalDurationSeconds - selectedUploadedAnalysis.totalWanderingDurationSeconds,
+    );
+    const durationReductionPercent = originalDurationSeconds > 0
+      ? (selectedUploadedAnalysis.totalWanderingDurationSeconds / originalDurationSeconds) * 100
+      : 0;
+    const deletedPointsCount = selectedUploadedAnalysis.totalWanderingPointCount;
+    const cleanedPointsCount = Math.max(
+      0,
+      computedMetrics.originalPointsCount - deletedPointsCount,
+    );
+
+    return {
+      ...computedMetrics,
+      voyageId: selectedUploadedAnalysis.voyage_id,
+      voyageName: selectedUploadedAnalysis.voyage_name,
+      deletedPointsCount,
+      cleanedPointsCount,
+      originalDurationSeconds,
+      cleanedDurationSeconds,
+      durationReductionPercent,
+      maxTurningAngleDeg: selectedUploadedAnalysis.maxTurningAngleDeg ?? computedMetrics.maxTurningAngleDeg,
+      turningPointIndex: selectedUploadedAnalysis.turningPointIndex ?? computedMetrics.turningPointIndex,
+      turningPointTime: selectedUploadedAnalysis.turningPointTime ?? computedMetrics.turningPointTime,
+      wanderingStartTime: wanderingStarts.length > 0 ? new Date(Math.min(...wanderingStarts.map(date => date.getTime()))) : undefined,
+      wanderingEndTime: wanderingEnds.length > 0 ? new Date(Math.max(...wanderingEnds.map(date => date.getTime()))) : undefined,
+      metricsSource: 'hybrid',
+    };
+  }, [
+    cleanedPoints,
+    isFullVoyageSlice,
+    originalWithWanderingMarked,
+    selectedUploadedAnalysis,
+    selectedVoyageId,
+    voyagesForSelectedMmsi,
+  ]);
 
   // 9b. Dynamic calculation of deep projection diagnostic variables (Active ondemand)
   const projectionAnalysisResult = useMemo(() => {
@@ -493,9 +602,9 @@ export default function App() {
                   setBerthCalls(defaultData.berthCalls);
                   setOriginalPoints(defaultData.originalPoints);
                   setImportedCleanedPoints(undefined);
+                  setUploadedVoyageAnalyses(undefined);
                   setIsUsingDemoData(true);
-                  setSelectedMmsi(413241000);
-                  setSelectedVoyageId("LEG-COSCO-202601");
+                  selectVoyageSegment(defaultData.berthCalls[0]);
                 }}
                 className="px-3.5 py-1.5 bg-white hover:bg-slate-50 text-sky-600 hover:text-sky-700 rounded border border-slate-300 text-[11px] font-bold tracking-wider uppercase cursor-pointer transition flex items-center gap-1.5 shadow-xs"
                 title="加载系统预设的典型船舶航路数据"
@@ -736,15 +845,58 @@ export default function App() {
                 <Calendar className="w-4 h-4 text-sky-600" />
                 Step 2: SELECT VOYAGE / 划分航次
               </h3>
-              <p className="text-[10px] text-slate-400 mb-2 font-mono uppercase">Reference Berth Calls:</p>
+              <p className="text-[10px] text-slate-400 mb-2 font-mono uppercase">Lock segment by voyage_name or voyage_id:</p>
+
+              <div className="relative mb-3">
+                <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
+                  <Search className="w-3.5 h-3.5" />
+                </div>
+                <input
+                  type="text"
+                  placeholder="Search voyage_name..."
+                  value={selectedVoyageNameInput}
+                  onChange={(e) => {
+                    const nextValue = e.target.value;
+                    setSelectedVoyageNameInput(nextValue);
+
+                    const normalized = nextValue.trim().toLowerCase();
+                    if (!normalized) return;
+
+                    const exactMatch = berthCalls.find(v => {
+                      const voyageName = v.voyage_name?.toLowerCase() || '';
+                      return voyageName === normalized || v.voyage_id.toLowerCase() === normalized;
+                    });
+
+                    if (exactMatch) {
+                      selectVoyageSegment(exactMatch);
+                    }
+                  }}
+                  className="w-full text-xs text-slate-800 placeholder:text-slate-450 bg-slate-50 border border-slate-300 rounded pl-9 pr-3.5 py-2.5 font-mono focus:outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500/20"
+                />
+
+                {voyageNameSuggestions.length > 0 && (
+                  <div className="absolute z-50 left-0 right-0 mt-1 bg-white border border-slate-200 rounded shadow-lg max-h-44 overflow-y-auto">
+                    {voyageNameSuggestions.map((voyage) => (
+                      <button
+                        key={`${voyage.mmsi}-${voyage.voyage_id}`}
+                        onClick={() => selectVoyageSegment(voyage)}
+                        className="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 text-slate-600 hover:text-slate-900 border-b border-slate-100 last:border-0 cursor-pointer flex flex-col gap-0.5"
+                      >
+                        <span className="font-semibold text-slate-800">{voyage.voyage_name || voyage.voyage_id}</span>
+                        <span className="font-mono text-[10px] text-slate-400">MMSI {voyage.mmsi} / {voyage.voyage_id}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <p className="text-[10px] text-slate-400 mb-2 font-mono uppercase">Reference Berth Calls for Current MMSI:</p>
               
               <div className="flex flex-col gap-2">
                 {voyagesForSelectedMmsi.map((v) => (
                   <button
                     key={v.voyage_id}
-                    onClick={() => {
-                      setSelectedVoyageId(v.voyage_id);
-                    }}
+                    onClick={() => selectVoyageSegment(v)}
                     className={`w-full text-left p-3 rounded border text-xs cursor-pointer transition flex flex-col gap-1 ${
                       selectedVoyageId === v.voyage_id
                         ? 'bg-sky-50/70 border-sky-300 shadow-xs text-sky-800'
@@ -752,13 +904,15 @@ export default function App() {
                     }`}
                   >
                     <div className="flex justify-between items-center w-full">
-                      <span className="font-bold font-mono truncate">{v.voyage_id}</span>
+                      <span className="font-bold truncate">{v.voyage_name || v.voyage_id}</span>
                       {selectedVoyageId === v.voyage_id && (
                         <span className="text-[9px] font-bold tracking-widest text-[#ffffff] bg-sky-600 px-1.5 py-0.2 rounded uppercase">ACTIVE</span>
                       )}
                     </div>
+                    <span className="text-[10px] text-slate-500 font-mono truncate">VOYAGE ID: {v.voyage_id}</span>
                     {v.voyage_id !== 'default_slice_all' ? (
                       <>
+                        <span className="text-[10px] text-slate-400 font-mono">MMSI: {v.mmsi}</span>
                         <span className="text-[10px] text-slate-400 font-mono">
                           START: {new Date(v.start_time).toLocaleDateString()} {new Date(v.start_time).toTimeString().substring(0,5)}
                         </span>
