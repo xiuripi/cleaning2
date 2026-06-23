@@ -8,6 +8,7 @@ export interface AISPoint {
   postime: Date;
   lon: number;
   lat: number;
+  rid?: string;
   sog: number; // Speed Over Ground in knots
   cog?: number; // Course Over Ground
   heading?: number;

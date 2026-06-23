@@ -53,18 +53,21 @@ type HoverDescriptor = {
   y: number;
 } | null;
 
-const CHINA_NEARBY_BOUNDS: LatLngBoundsExpression = [
-  [4, 70],
-  [55, 145],
+const PORT_FOCUS_BOUNDS: LatLngBoundsExpression = [
+  [23.5, 117.0],
+  [33.8, 124.8],
 ];
 
-const DEFAULT_CENTER: [number, number] = [31.1, 122.0];
-const DEFAULT_ZOOM = 6;
-const MIN_ZOOM = 4;
+const DEFAULT_CENTER: [number, number] = [29.8, 121.9];
+const DEFAULT_ZOOM = 7;
+const MIN_ZOOM = 5;
 const MAX_MAGNIFICATION_PERCENT = 20000;
 const MAX_ZOOM = DEFAULT_ZOOM + Math.log2(MAX_MAGNIFICATION_PERCENT / 100);
-const MAX_RENDER_PATH_POINTS = 9000;
-const MAX_HOVER_POINTS = 2500;
+const MAX_RENDER_PATH_POINTS = 4500;
+const MAX_HOVER_POINTS = 1200;
+const MAX_WANDERING_MARKERS = 450;
+const MAX_VIEW_LAT_SPAN = 6.5;
+const MAX_VIEW_LON_SPAN = 5.8;
 const TILE_URL = 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
 const TILE_ATTRIBUTION = '&copy; OpenStreetMap contributors &copy; CARTO';
 
@@ -101,10 +104,34 @@ function buildBounds(points: AISPoint[], projectionAnalysisData?: ProjectionAnal
   });
 
   if (!bounds.isValid()) {
-    return CHINA_NEARBY_BOUNDS;
+    return PORT_FOCUS_BOUNDS;
   }
 
-  return bounds.pad(0.18);
+  const paddedBounds = bounds.pad(0.16);
+  const latSpan = paddedBounds.getNorth() - paddedBounds.getSouth();
+  const lonSpan = paddedBounds.getEast() - paddedBounds.getWest();
+
+  if (latSpan <= MAX_VIEW_LAT_SPAN && lonSpan <= MAX_VIEW_LON_SPAN) {
+    return paddedBounds;
+  }
+
+  const focusBounds = L.latLngBounds(PORT_FOCUS_BOUNDS);
+  const center = paddedBounds.getCenter();
+  const halfLatSpan = MAX_VIEW_LAT_SPAN / 2;
+  const halfLonSpan = MAX_VIEW_LON_SPAN / 2;
+  const clampedLat = Math.min(
+    Math.max(center.lat, focusBounds.getSouth() + halfLatSpan),
+    focusBounds.getNorth() - halfLatSpan,
+  );
+  const clampedLon = Math.min(
+    Math.max(center.lng, focusBounds.getWest() + halfLonSpan),
+    focusBounds.getEast() - halfLonSpan,
+  );
+
+  return L.latLngBounds(
+    [clampedLat - halfLatSpan, clampedLon - halfLonSpan],
+    [clampedLat + halfLatSpan, clampedLon + halfLonSpan],
+  ).pad(0.08);
 }
 
 function getProjectionSegmentLatLngs(
@@ -299,15 +326,19 @@ function InteractiveLeafletMap({
     () => originalPoints.filter((point) => point.isWandering),
     [originalPoints],
   );
+  const visibleWanderingPoints = useMemo(
+    () => samplePoints(wanderingPoints, MAX_WANDERING_MARKERS),
+    [wanderingPoints],
+  );
 
   const hoverPoints = useMemo(() => {
     if (panelType === 'original') {
-      return originalPoints;
+      return samplePoints(originalPoints, MAX_HOVER_POINTS);
     }
     if (panelType === 'cleaned') {
-      return cleanedPoints;
+      return samplePoints(cleanedPoints, MAX_HOVER_POINTS);
     }
-    return [...cleanedPoints, ...wanderingPoints];
+    return samplePoints([...cleanedPoints, ...wanderingPoints], MAX_HOVER_POINTS);
   }, [cleanedPoints, originalPoints, panelType, wanderingPoints]);
 
   const hoverType = panelType === 'original' ? 'original' : 'cleaned';
@@ -348,7 +379,7 @@ function InteractiveLeafletMap({
         scrollWheelZoom
         doubleClickZoom={false}
         preferCanvas
-        maxBounds={CHINA_NEARBY_BOUNDS}
+        maxBounds={PORT_FOCUS_BOUNDS}
         maxBoundsViscosity={0.85}
         className="h-full w-full"
       >
@@ -405,7 +436,7 @@ function InteractiveLeafletMap({
 
         <Pane name="exceptionPane" style={{ zIndex: 500 }}>
           {(panelType === 'original' || panelType === 'overlay') &&
-            wanderingPoints.map((point) => (
+            visibleWanderingPoints.map((point) => (
               <CircleMarker
                 key={`wandering-${point.originalIndex}-${point.postime.getTime()}`}
                 center={[point.lat, point.lon]}
@@ -563,10 +594,10 @@ export default function TrajectoryMap({
         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <div className="flex items-center gap-2">
             <Compass className="w-5 h-5 text-sky-600" />
-            <span className="text-sm font-semibold text-slate-800">Standard Basemap / 中国及周边标准底图</span>
+            <span className="text-sm font-semibold text-slate-800">Port Focus Basemap / East China Coast</span>
           </div>
           <span className="px-2 py-0.5 text-[10px] font-mono bg-slate-100 text-slate-600 border border-slate-200 rounded w-fit sm:ml-2">
-            WEB MERCATOR · CHINA / NEARBY LOCK
+            WEB MERCATOR / EAST CHINA PORT LOCK
           </span>
         </div>
 
@@ -596,7 +627,7 @@ export default function TrajectoryMap({
               title="Fit to Current Voyage"
             >
               <Maximize2 className="w-3.5 h-3.5" />
-              <span className="text-[10px] font-mono">FIT_CHINA_VIEW</span>
+              <span className="text-[10px] font-mono">FIT_PORT_VIEW</span>
             </button>
           </div>
 
@@ -674,7 +705,7 @@ export default function TrajectoryMap({
         </div>
 
         <div className="absolute bottom-4 left-4 z-[600] px-2.5 py-1 bg-white/90 border border-slate-200 rounded text-[9px] font-mono text-slate-500 shadow-sm backdrop-blur-md">
-          Base Tiles: CARTO Light · Locked to China & Nearby
+          Base Tiles: CARTO Light / Locked to East China Coast
         </div>
       </div>
 

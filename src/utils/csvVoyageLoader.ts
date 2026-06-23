@@ -1,4 +1,5 @@
 import { AISPoint } from '../types';
+import { parseFlexibleDate } from './dateParsing';
 
 const normalizeColumnName = (key: string) =>
   key.replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -38,17 +39,6 @@ const buildRowObject = (headers: string[], values: string[]) => {
   return row;
 };
 
-const parseDateValue = (value: unknown) => {
-  if (value === undefined || value === null || String(value).trim() === '') {
-    return undefined;
-  }
-  const parsed = new Date(String(value));
-  if (Number.isNaN(parsed.getTime())) {
-    return undefined;
-  }
-  return parsed;
-};
-
 const parseNumberValue = (value: unknown, fallback = 0) => {
   if (value === undefined || value === null || String(value).trim() === '') {
     return fallback;
@@ -69,6 +59,7 @@ const parsePointRow = (rawRow: Record<string, unknown>, rowIndex: number): AISPo
   const timeVal = row.postime ?? row.time ?? row.timestamp ?? row.date;
   const lonVal = row.lon ?? row.longitude ?? row.lng ?? row.x;
   const latVal = row.lat ?? row.latitude ?? row.y;
+  const ridVal = row.rid ?? row.row_id ?? row.record_id ?? row.point_id ?? row.data_id ?? row.id;
   const sogVal = row.sog ?? row.speed ?? row.sog_knots ?? row.sog_kts ?? 0;
   const cogVal = row.cog ?? row.course ?? 0;
   const headingVal = row.heading ?? row.hdg ?? 0;
@@ -77,7 +68,7 @@ const parsePointRow = (rawRow: Record<string, unknown>, rowIndex: number): AISPo
   if (timeVal === undefined || timeVal === null || String(timeVal).trim() === '') return null;
   if (lonVal === undefined || lonVal === null || latVal === undefined || latVal === null) return null;
 
-  const postime = parseDateValue(timeVal);
+  const postime = parseFlexibleDate(timeVal);
   const lon = parseNumberValue(lonVal, Number.NaN);
   const lat = parseNumberValue(latVal, Number.NaN);
 
@@ -90,6 +81,7 @@ const parsePointRow = (rawRow: Record<string, unknown>, rowIndex: number): AISPo
     postime,
     lon,
     lat,
+    rid: ridVal === undefined || ridVal === null || String(ridVal).trim() === '' ? undefined : String(ridVal).trim(),
     sog: parseNumberValue(sogVal, 0),
     cog: parseNumberValue(cogVal, 0),
     heading: parseNumberValue(headingVal, 0),

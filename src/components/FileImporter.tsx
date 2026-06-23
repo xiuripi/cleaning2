@@ -11,6 +11,7 @@ import {
   VoyageSegment,
   VoyageWanderingSegment,
 } from '../types';
+import { parseFlexibleDate } from '../utils/dateParsing';
 import { Upload, FileCode, CheckCircle, AlertTriangle, HelpCircle, Loader2 } from 'lucide-react';
 
 interface FileImporterProps {
@@ -132,17 +133,6 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
     return row;
   };
 
-  const parseDateValue = (value: unknown) => {
-    if (value === undefined || value === null || String(value).trim() === '') {
-      return undefined;
-    }
-    const parsed = new Date(String(value));
-    if (Number.isNaN(parsed.getTime())) {
-      return undefined;
-    }
-    return parsed;
-  };
-
   const parseNumberValue = (value: unknown, fallback = 0) => {
     if (value === undefined || value === null || String(value).trim() === '') {
       return fallback;
@@ -158,6 +148,7 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
     const timeVal = row.postime ?? row.time ?? row.timestamp ?? row.date;
     const lonVal = row.lon ?? row.longitude ?? row.lng ?? row.x;
     const latVal = row.lat ?? row.latitude ?? row.y;
+    const ridVal = row.rid ?? row.row_id ?? row.record_id ?? row.point_id ?? row.data_id ?? row.id;
     const sogVal = row.sog ?? row.speed ?? row.sog_knots ?? row.sog_kts ?? 0;
     const cogVal = row.cog ?? row.course ?? 0;
     const headingVal = row.heading ?? row.hdg ?? 0;
@@ -166,7 +157,7 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
     if (timeVal === undefined || timeVal === null || String(timeVal).trim() === '') return null;
     if (lonVal === undefined || lonVal === null || latVal === undefined || latVal === null) return null;
 
-    const postime = parseDateValue(timeVal);
+    const postime = parseFlexibleDate(timeVal);
     const lon = parseNumberValue(lonVal, Number.NaN);
     const lat = parseNumberValue(latVal, Number.NaN);
     const sog = parseNumberValue(sogVal, 0);
@@ -182,6 +173,7 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
       postime,
       lon,
       lat,
+      rid: ridVal === undefined || ridVal === null || String(ridVal).trim() === '' ? undefined : String(ridVal).trim(),
       sog,
       cog,
       heading,
@@ -198,8 +190,8 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
     const startVal = row.leg_start_postime ?? row.start_time ?? row.start;
     const endVal = row.leg_end_postime ?? row.end_time ?? row.end;
 
-    const startTime = parseDateValue(startVal);
-    const endTime = parseDateValue(endVal);
+    const startTime = parseFlexibleDate(startVal);
+    const endTime = parseFlexibleDate(endVal);
 
     if (mmsi === undefined || mmsi === null || String(mmsi).trim() === '') return null;
     if (!startTime || !endTime) return null;
@@ -225,7 +217,7 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
 
     return {
       turningPointIndex: indexMatch ? Number(indexMatch[1]) : undefined,
-      turningPointTime: timeMatch ? parseDateValue(timeMatch[1].trim()) : undefined,
+      turningPointTime: timeMatch ? parseFlexibleDate(timeMatch[1].trim()) : undefined,
       maxTurningAngleDeg: angleMatch ? Number(angleMatch[1]) : undefined,
     };
   };
@@ -257,22 +249,24 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
 
     for (let i = 0; i < rows.length; i++) {
       const row = normalizeKeys(rows[i]);
-      const voyageNameRaw = row.voyage_name ?? row.voyage_id ?? row.leg_uuid ?? row.id;
+      const voyageIdRaw = row.voyage_id ?? row.leg_uuid ?? row.id ?? row.voyage_name;
+      const voyageNameRaw = row.voyage_name ?? row.leg_name ?? row.route_name ?? row.name ?? voyageIdRaw;
       const mmsi = row.mmsi;
-      const voyageStart = parseDateValue(row.voyage_start ?? row.start_time ?? row.start);
-      const voyageEnd = parseDateValue(row.voyage_end ?? row.end_time ?? row.end);
+      const voyageStart = parseFlexibleDate(row.voyage_start ?? row.start_time ?? row.start);
+      const voyageEnd = parseFlexibleDate(row.voyage_end ?? row.end_time ?? row.end);
 
-      if (!voyageNameRaw || mmsi === undefined || mmsi === null || !voyageStart || !voyageEnd) {
+      if (!voyageIdRaw || !voyageNameRaw || mmsi === undefined || mmsi === null || !voyageStart || !voyageEnd) {
         skippedRows++;
         continue;
       }
 
+      const voyageId = String(voyageIdRaw).trim();
       const voyageName = String(voyageNameRaw).trim();
-      const aggregateKey = `${String(mmsi).trim()}__${voyageName}__${voyageStart.toISOString()}__${voyageEnd.toISOString()}`;
+      const aggregateKey = `${String(mmsi).trim()}__${voyageId}__${voyageStart.toISOString()}__${voyageEnd.toISOString()}`;
 
       if (!aggregates.has(aggregateKey)) {
         aggregates.set(aggregateKey, {
-          voyage_id: voyageName,
+          voyage_id: voyageId,
           voyage_name: voyageName,
           mmsi: String(mmsi).trim(),
           start_time: voyageStart,
@@ -295,8 +289,8 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
       const maxRegressMeters = parseNumberValue(row.max_regress_meters, 0);
       const avgRegressMeters = parseNumberValue(row.avg_regress_meters, 0);
       const maxProjectionMeters = parseNumberValue(row.max_projection_meters, 0);
-      const wanderingStart = parseDateValue(row.wandering_start);
-      const wanderingEnd = parseDateValue(row.wandering_end);
+      const wanderingStart = parseFlexibleDate(row.wandering_start);
+      const wanderingEnd = parseFlexibleDate(row.wandering_end);
 
       if (pointCount > 0 || durationSeconds > 0 || wanderingStart || wanderingEnd) {
         aggregate.wanderingSegments.push({
@@ -663,11 +657,13 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
 
       if ('analyses' in result) {
         nextData.voyageAnalyses = result.analyses;
-        nextData.berthCalls = result.berthsDerived;
         importedDataRef.current.voyageAnalyses = result.analyses;
-        importedDataRef.current.berthCalls = result.berthsDerived;
         setAnalysisCount(result.analyses.length);
-        setBerthCount(result.berthsDerived.length);
+        if (nextData.berthCalls.length === 0) {
+          nextData.berthCalls = result.berthsDerived;
+          importedDataRef.current.berthCalls = result.berthsDerived;
+          setBerthCount(result.berthsDerived.length);
+        }
       } else if ('berths' in result) {
         nextData.berthCalls = result.berths;
         importedDataRef.current.berthCalls = result.berths;
