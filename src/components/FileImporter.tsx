@@ -19,6 +19,8 @@ interface FileImporterProps {
     berthCalls: VoyageSegment[];
     importedCleanedPoints?: AISPoint[];
     uploadedVoyageAnalyses?: VoyageAnalysisResult[];
+    originalCsvFile?: File;
+    cleanedCsvFile?: File;
   }) => void;
 }
 
@@ -29,6 +31,8 @@ type ImportedDataState = {
   originalPoints: AISPoint[];
   cleanedPoints: AISPoint[];
   voyageAnalyses: VoyageAnalysisResult[];
+  originalCsvFile?: File;
+  cleanedCsvFile?: File;
 };
 
 type PointParseResult = {
@@ -73,6 +77,8 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
     originalPoints: [],
     cleanedPoints: [],
     voyageAnalyses: [],
+    originalCsvFile: undefined,
+    cleanedCsvFile: undefined,
   });
 
   const normalizeColumnName = (key: string) =>
@@ -620,7 +626,40 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
         originalPoints: importedDataRef.current.originalPoints,
         cleanedPoints: importedDataRef.current.cleanedPoints,
         voyageAnalyses: importedDataRef.current.voyageAnalyses,
+        originalCsvFile: importedDataRef.current.originalCsvFile,
+        cleanedCsvFile: importedDataRef.current.cleanedCsvFile,
       };
+
+      if (isCsv && (type === 'original' || type === 'cleaned')) {
+        if (type === 'original') {
+          nextData.originalCsvFile = file;
+          nextData.originalPoints = [];
+          importedDataRef.current.originalCsvFile = file;
+          importedDataRef.current.originalPoints = [];
+          setOriginalCount(0);
+        } else {
+          nextData.cleanedCsvFile = file;
+          nextData.cleanedPoints = [];
+          importedDataRef.current.cleanedCsvFile = file;
+          importedDataRef.current.cleanedPoints = [];
+          setCleanedCount(0);
+        }
+
+        onDataImported({
+          originalPoints: nextData.originalPoints,
+          berthCalls: nextData.berthCalls,
+          importedCleanedPoints: nextData.cleanedPoints.length > 0 ? nextData.cleanedPoints : undefined,
+          uploadedVoyageAnalyses: nextData.voyageAnalyses.length > 0 ? nextData.voyageAnalyses : undefined,
+          originalCsvFile: nextData.originalCsvFile,
+          cleanedCsvFile: nextData.cleanedCsvFile,
+        });
+
+        const label = type === 'original' ? '原始 AIS' : '清洗后 AIS';
+        setSuccessMsg(
+          `${label} CSV 已登记为流式数据源（${formatSizeMb(file.size)} MB）。后续会按当前选中航段即时解析，不再只截前 ${formatCount(MAX_POINT_IMPORT_ROWS)} 条。`,
+        );
+        return;
+      }
 
       if ('analyses' in result) {
         nextData.voyageAnalyses = result.analyses;
@@ -635,11 +674,15 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
         setBerthCount(result.berths.length);
       } else if (type === 'original') {
         nextData.originalPoints = result.points;
+        nextData.originalCsvFile = undefined;
         importedDataRef.current.originalPoints = result.points;
+        importedDataRef.current.originalCsvFile = undefined;
         setOriginalCount(result.points.length);
       } else {
         nextData.cleanedPoints = result.points;
+        nextData.cleanedCsvFile = undefined;
         importedDataRef.current.cleanedPoints = result.points;
+        importedDataRef.current.cleanedCsvFile = undefined;
         setCleanedCount(result.points.length);
       }
 
@@ -648,6 +691,8 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
         berthCalls: nextData.berthCalls,
         importedCleanedPoints: nextData.cleanedPoints.length > 0 ? nextData.cleanedPoints : undefined,
         uploadedVoyageAnalyses: nextData.voyageAnalyses.length > 0 ? nextData.voyageAnalyses : undefined,
+        originalCsvFile: nextData.originalCsvFile,
+        cleanedCsvFile: nextData.cleanedCsvFile,
       });
 
       setSuccessMsg(

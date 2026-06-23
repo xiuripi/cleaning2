@@ -6,7 +6,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { AISPoint, VoyageAnalysisResult, VoyageSegment, TrajectoryAnnotation, CleaningMetrics } from './types';
 import { generateVesselMockData, calculateMetrics } from './dataGenerator';
-import { cleanAISRoute, CleaningParameters, getProjectionDetails, ProjectionAnalysisResult } from './utils/cleanEngine';
+import { cleanAISRoute, CleaningParameters, getProjectionDetails, MergedSegment, ProjectionAnalysisResult } from './utils/cleanEngine';
+import { loadVoyagePointsFromCsv } from './utils/csvVoyageLoader';
 import TrajectoryMap from './components/TrajectoryMap';
 import MetricsDashboard from './components/MetricsDashboard';
 import ReportTemplate from './components/ReportTemplate';
@@ -38,6 +39,85 @@ import {
 } from 'lucide-react';
 
 export default function App() {
+  const buildUploadedSegmentsFromAnalysis = (
+    points: AISPoint[],
+    analysis: VoyageAnalysisResult | null,
+  ): MergedSegment[] => {
+    if (!analysis || points.length === 0) return [];
+
+    const sortedPoints = [...points].sort((a, b) => a.postime.getTime() - b.postime.getTime());
+    const segments: MergedSegment[] = [];
+
+    analysis.wanderingSegments.forEach((segment) => {
+      if (!segment.wanderingStart || !segment.wanderingEnd) return;
+
+      const startIndex = sortedPoints.findIndex(
+        (point) => point.postime.getTime() >= segment.wanderingStart!.getTime(),
+      );
+      let endIndex = -1;
+      for (let i = sortedPoints.length - 1; i >= 0; i--) {
+        if (sortedPoints[i].postime.getTime() <= segment.wanderingEnd.getTime()) {
+          endIndex = i;
+          break;
+        }
+      }
+
+      if (startIndex === -1 || endIndex === -1 || endIndex < startIndex) {
+        return;
+      }
+
+      segments.push({
+        startIndex,
+        endIndex,
+        startTime: sortedPoints[startIndex].postime,
+        endTime: sortedPoints[endIndex].postime,
+        durationSeconds: Math.max(
+          segment.durationSeconds,
+          (sortedPoints[endIndex].postime.getTime() - sortedPoints[startIndex].postime.getTime()) / 1000,
+        ),
+        pointCount: Math.max(segment.pointCount, endIndex - startIndex + 1),
+      });
+    });
+
+    return segments;
+  };
+
+  const selectImportedCleanedVoyagePoints = (
+    points: AISPoint[] | undefined,
+    mmsi: string | number,
+    voyage: VoyageSegment | null,
+  ) => {
+    if (!points || points.length === 0) return [];
+
+    const byMmsi = points
+      .filter((point) => String(point.mmsi) === String(mmsi))
+      .sort((a, b) => a.postime.getTime() - b.postime.getTime());
+
+    if (!voyage || voyage.voyage_id === 'default_slice_all') {
+      return byMmsi;
+    }
+
+    const startTime = voyage.start_time.getTime();
+    const endTime = voyage.end_time.getTime();
+    const exactStartIndex = byMmsi.findIndex((point) => point.postime.getTime() === startTime);
+    let exactEndIndex = -1;
+    for (let i = byMmsi.length - 1; i >= 0; i--) {
+      if (byMmsi[i].postime.getTime() === endTime) {
+        exactEndIndex = i;
+        break;
+      }
+    }
+
+    if (exactStartIndex !== -1 && exactEndIndex !== -1 && exactEndIndex >= exactStartIndex) {
+      return byMmsi.slice(exactStartIndex, exactEndIndex + 1);
+    }
+
+    return byMmsi.filter((point) => {
+      const time = point.postime.getTime();
+      return time >= startTime && time <= endTime;
+    });
+  };
+
   // 1. Core Data State (loaded with demo data by default)
   const defaultData = useMemo(() => generateVesselMockData(), []);
   const [berthCalls, setBerthCalls] = useState<VoyageSegment[]>(defaultData.berthCalls);
@@ -47,6 +127,8 @@ export default function App() {
   const [isUsingDemoData, setIsUsingDemoData] = useState<boolean>(true);
   const [importedCleanedPoints, setImportedCleanedPoints] = useState<AISPoint[] | undefined>(undefined);
   const [uploadedVoyageAnalyses, setUploadedVoyageAnalyses] = useState<VoyageAnalysisResult[] | undefined>(undefined);
+  const [originalCsvFile, setOriginalCsvFile] = useState<File | undefined>(undefined);
+  const [cleanedCsvFile, setCleanedCsvFile] = useState<File | undefined>(undefined);
 
   // 2. Interactive Selection State
   const [selectedMmsi, setSelectedMmsi] = useState<string | number>(413241000);
@@ -133,12 +215,24 @@ export default function App() {
     berthCalls: VoyageSegment[];
     importedCleanedPoints?: AISPoint[];
     uploadedVoyageAnalyses?: VoyageAnalysisResult[];
+    originalCsvFile?: File;
+    cleanedCsvFile?: File;
   }) => {
     setIsUsingDemoData(false);
-    setOriginalPoints(data.originalPoints);
+    if (!data.originalCsvFile) {
+      setOriginalPoints(data.originalPoints);
+    } else {
+      setOriginalPoints([]);
+    }
     setBerthCalls(data.berthCalls);
-    setImportedCleanedPoints(data.importedCleanedPoints);
+    if (!data.cleanedCsvFile) {
+      setImportedCleanedPoints(data.importedCleanedPoints);
+    } else {
+      setImportedCleanedPoints(undefined);
+    }
     setUploadedVoyageAnalyses(data.uploadedVoyageAnalyses);
+    setOriginalCsvFile(data.originalCsvFile);
+    setCleanedCsvFile(data.cleanedCsvFile);
 
     // Auto-select first found vessel
     if (data.berthCalls.length > 0) {
@@ -155,13 +249,26 @@ export default function App() {
 
   const [errorAlert, setErrorAlert] = useState<string | null>(null);
 
+  const authoritativeVoyages = useMemo<VoyageSegment[]>(() => {
+    if (uploadedVoyageAnalyses && uploadedVoyageAnalyses.length > 0) {
+      return uploadedVoyageAnalyses.map((analysis) => ({
+        voyage_id: analysis.voyage_id,
+        voyage_name: analysis.voyage_name,
+        mmsi: analysis.mmsi,
+        start_time: analysis.start_time,
+        end_time: analysis.end_time,
+      }));
+    }
+    return berthCalls;
+  }, [berthCalls, uploadedVoyageAnalyses]);
+
   // 5. Gather MMSI list based on active database
   const mmsiList = useMemo(() => {
     const list = new Set<(string | number)>();
-    berthCalls.forEach(b => list.add(b.mmsi));
+    authoritativeVoyages.forEach(b => list.add(b.mmsi));
     originalPoints.forEach(p => list.add(p.mmsi));
     return Array.from(list);
-  }, [berthCalls, originalPoints]);
+  }, [authoritativeVoyages, originalPoints]);
 
   // Autocomplete suggestions
   useEffect(() => {
@@ -177,22 +284,22 @@ export default function App() {
 
   const voyageNameSuggestions = useMemo(() => {
     const query = selectedVoyageNameInput.trim().toLowerCase();
-    if (!query || berthCalls.length === 0) {
+    if (!query || authoritativeVoyages.length === 0) {
       return [];
     }
 
-    return berthCalls
+    return authoritativeVoyages
       .filter(v => {
         const voyageName = v.voyage_name?.toLowerCase() || '';
         const voyageId = v.voyage_id.toLowerCase();
         return voyageName.includes(query) || voyageId.includes(query);
       })
       .slice(0, 8);
-  }, [berthCalls, selectedVoyageNameInput]);
+  }, [authoritativeVoyages, selectedVoyageNameInput]);
 
   // 6. Get Voyages belonging to the selected MMSI
   const voyagesForSelectedMmsi = useMemo(() => {
-    const subset = berthCalls.filter(b => String(b.mmsi) === String(selectedMmsi));
+    const subset = authoritativeVoyages.filter(b => String(b.mmsi) === String(selectedMmsi));
     // If no explicit berth slice is imported, we treat entire ship history as a fallback "single voyage"
     if (subset.length === 0) {
       return [{
@@ -204,7 +311,7 @@ export default function App() {
       }];
     }
     return subset;
-  }, [berthCalls, selectedMmsi]);
+  }, [authoritativeVoyages, selectedMmsi]);
 
   // Keep selectedVoyageId in sync when MMSI changes
   useEffect(() => {
@@ -231,6 +338,20 @@ export default function App() {
     }) || null;
   }, [selectedMmsi, selectedVoyageId, uploadedVoyageAnalyses, voyagesForSelectedMmsi]);
 
+  const activeVoyageReference = useMemo(() => {
+    if (selectedUploadedAnalysis) {
+      return {
+        voyage_id: selectedUploadedAnalysis.voyage_id,
+        voyage_name: selectedUploadedAnalysis.voyage_name,
+        mmsi: selectedUploadedAnalysis.mmsi,
+        start_time: selectedUploadedAnalysis.start_time,
+        end_time: selectedUploadedAnalysis.end_time,
+      } satisfies VoyageSegment;
+    }
+
+    return voyagesForSelectedMmsi.find(v => v.voyage_id === selectedVoyageId) || null;
+  }, [selectedUploadedAnalysis, selectedVoyageId, voyagesForSelectedMmsi]);
+
   useEffect(() => {
     const selectedVoyage = voyagesForSelectedMmsi.find(v => v.voyage_id === selectedVoyageId);
     if (selectedVoyage) {
@@ -238,21 +359,60 @@ export default function App() {
     }
   }, [selectedVoyageId, voyagesForSelectedMmsi]);
 
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadVoyageData = async () => {
+      if (!activeVoyageReference || activeVoyageReference.voyage_id === 'default_slice_all') {
+        return;
+      }
+
+      if (originalCsvFile) {
+        const points = await loadVoyagePointsFromCsv(originalCsvFile, {
+          mmsi: selectedMmsi,
+          startTime: activeVoyageReference.start_time,
+          endTime: activeVoyageReference.end_time,
+        });
+
+        if (!cancelled) {
+          setOriginalPoints(points);
+        }
+      }
+
+      if (cleanedCsvFile) {
+        const points = await loadVoyagePointsFromCsv(cleanedCsvFile, {
+          mmsi: selectedMmsi,
+          startTime: activeVoyageReference.start_time,
+          endTime: activeVoyageReference.end_time,
+        });
+
+        if (!cancelled) {
+          setImportedCleanedPoints(points);
+        }
+      }
+    };
+
+    void loadVoyageData();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeVoyageReference, cleanedCsvFile, originalCsvFile, selectedMmsi]);
+
   // 7. Extract the exact segment for comparative modeling
   const activeVoyagePoints = useMemo(() => {
-    const voyage = voyagesForSelectedMmsi.find(v => v.voyage_id === selectedVoyageId);
     let pts = originalPoints.filter(p => String(p.mmsi) === String(selectedMmsi));
 
-    if (voyage && voyage.voyage_id !== 'default_slice_all') {
+    if (activeVoyageReference && activeVoyageReference.voyage_id !== 'default_slice_all') {
       pts = pts.filter(p => {
         const t = p.postime.getTime();
-        return t >= voyage.start_time.getTime() && t <= voyage.end_time.getTime();
+        return t >= activeVoyageReference.start_time.getTime() && t <= activeVoyageReference.end_time.getTime();
       });
     }
 
     // Sort by timestamp
     return pts.sort((a, b) => a.postime.getTime() - b.postime.getTime());
-  }, [originalPoints, selectedMmsi, selectedVoyageId, voyagesForSelectedMmsi]);
+  }, [activeVoyageReference, originalPoints, selectedMmsi]);
 
   // Reset or constrain time slider ranges when active segment changes
   useEffect(() => {
@@ -280,22 +440,51 @@ export default function App() {
     return activeVoyagePoints[maxIdx] || null;
   }, [activeVoyagePoints, timeMaxSlider]);
 
+  const isFullVoyageSlice = timeMinSlider === 0 && timeMaxSlider === 100;
+
   // 8. Cleaning Pipeline execution
   const { originalWithWanderingMarked, cleanedPoints, removedPeriods } = useMemo(() => {
     if (originalPointsSubset.length === 0) {
       return { originalWithWanderingMarked: [], cleanedPoints: [], removedPeriods: [] };
     }
 
-    // Mode A: Already cleaned data imported from external sources (such as 改好后的数据.xlsx)
-    if (importedCleanedPoints) {
-      const voyage = voyagesForSelectedMmsi.find(v => v.voyage_id === selectedVoyageId);
-      let matchPts = importedCleanedPoints.filter(p => String(p.mmsi) === String(selectedMmsi));
-      if (voyage && voyage.voyage_id !== 'default_slice_all') {
-        matchPts = matchPts.filter(
-          p => p.postime.getTime() >= voyage.start_time.getTime() && p.postime.getTime() <= voyage.end_time.getTime()
-        );
+    const uploadedRemovedPeriods = isFullVoyageSlice
+      ? buildUploadedSegmentsFromAnalysis(originalPointsSubset, selectedUploadedAnalysis)
+      : [];
+
+    const analysisDrivenMask = new Array(originalPointsSubset.length).fill(false);
+    uploadedRemovedPeriods.forEach((segment) => {
+      for (let i = segment.startIndex; i <= segment.endIndex; i++) {
+        analysisDrivenMask[i] = true;
       }
-      matchPts.sort((a, b) => a.postime.getTime() - b.postime.getTime());
+    });
+
+    // Mode A: uploaded voyage analysis becomes the authoritative wandering overlay.
+    if (selectedUploadedAnalysis && isFullVoyageSlice) {
+      const rawWithWandering = originalPointsSubset.map((point, index) => ({
+        ...point,
+        isWandering: analysisDrivenMask[index],
+      }));
+
+      if (importedCleanedPoints) {
+        return {
+          originalWithWanderingMarked: rawWithWandering,
+          cleanedPoints: selectImportedCleanedVoyagePoints(importedCleanedPoints, selectedMmsi, activeVoyageReference),
+          removedPeriods: uploadedRemovedPeriods,
+        };
+      }
+
+      const computedFromOriginal = cleanAISRoute(originalPointsSubset, cleanParams);
+      return {
+        originalWithWanderingMarked: rawWithWandering,
+        cleanedPoints: computedFromOriginal.cleanedPoints,
+        removedPeriods: uploadedRemovedPeriods,
+      };
+    }
+
+    // Mode B: Already cleaned data imported from external sources
+    if (importedCleanedPoints) {
+      const matchPts = selectImportedCleanedVoyagePoints(importedCleanedPoints, selectedMmsi, activeVoyageReference);
 
       // Compare originalPointsSubset to matchPts to flag which original points were dropped
       const cleanedTimes = new Set(matchPts.map(p => p.postime.getTime()));
@@ -311,15 +500,21 @@ export default function App() {
       };
     }
 
-    // Mode B: Local Dynamic Backtracking Engine runs instantly in browser!
+    // Mode C: Local Dynamic Backtracking Engine runs instantly in browser!
     function paramsToMatchSpeedLimit() {
       return cleanParams.sogThresholdKnots;
     }
 
     return cleanAISRoute(originalPointsSubset, cleanParams);
-  }, [originalPointsSubset, cleanParams, importedCleanedPoints, selectedMmsi, selectedVoyageId, voyagesForSelectedMmsi]);
-
-  const isFullVoyageSlice = timeMinSlider === 0 && timeMaxSlider === 100;
+  }, [
+    originalPointsSubset,
+    cleanParams,
+    importedCleanedPoints,
+    isFullVoyageSlice,
+    activeVoyageReference,
+    selectedMmsi,
+    selectedUploadedAnalysis,
+  ]);
 
   // 9. Quantitative performance indices
   const metrics: CleaningMetrics | null = useMemo(() => {
@@ -386,8 +581,31 @@ export default function App() {
   // 9b. Dynamic calculation of deep projection diagnostic variables (Active ondemand)
   const projectionAnalysisResult = useMemo(() => {
     if (!showProjectionAnalysis || originalPointsSubset.length === 0) return null;
-    return getProjectionDetails(originalPointsSubset, cleanParams);
-  }, [originalPointsSubset, cleanParams, showProjectionAnalysis]);
+    const baseResult = getProjectionDetails(originalPointsSubset, cleanParams);
+    if (!baseResult) return null;
+
+    if (!selectedUploadedAnalysis || !isFullVoyageSlice || removedPeriods.length === 0) {
+      return baseResult;
+    }
+
+    return {
+      ...baseResult,
+      points: baseResult.points.map((point, index) => ({
+        ...point,
+        isWandering: removedPeriods.some(
+          segment => index >= segment.startIndex && index <= segment.endIndex,
+        ),
+      })),
+      wanderingSegments: removedPeriods,
+    };
+  }, [
+    cleanParams,
+    isFullVoyageSlice,
+    originalPointsSubset,
+    removedPeriods,
+    selectedUploadedAnalysis,
+    showProjectionAnalysis,
+  ]);
 
   // Filter annotations based on chosen group/category
   const filteredAnnotations = useMemo(() => {
@@ -603,6 +821,8 @@ export default function App() {
                   setOriginalPoints(defaultData.originalPoints);
                   setImportedCleanedPoints(undefined);
                   setUploadedVoyageAnalyses(undefined);
+                  setOriginalCsvFile(undefined);
+                  setCleanedCsvFile(undefined);
                   setIsUsingDemoData(true);
                   selectVoyageSegment(defaultData.berthCalls[0]);
                 }}
@@ -862,7 +1082,7 @@ export default function App() {
                     const normalized = nextValue.trim().toLowerCase();
                     if (!normalized) return;
 
-                    const exactMatch = berthCalls.find(v => {
+                    const exactMatch = authoritativeVoyages.find(v => {
                       const voyageName = v.voyage_name?.toLowerCase() || '';
                       return voyageName === normalized || v.voyage_id.toLowerCase() === normalized;
                     });

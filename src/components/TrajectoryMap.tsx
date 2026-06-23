@@ -61,7 +61,8 @@ const CHINA_NEARBY_BOUNDS: LatLngBoundsExpression = [
 const DEFAULT_CENTER: [number, number] = [31.1, 122.0];
 const DEFAULT_ZOOM = 6;
 const MIN_ZOOM = 4;
-const MAX_ZOOM = 11;
+const MAX_MAGNIFICATION_PERCENT = 20000;
+const MAX_ZOOM = DEFAULT_ZOOM + Math.log2(MAX_MAGNIFICATION_PERCENT / 100);
 const MAX_RENDER_PATH_POINTS = 9000;
 const MAX_HOVER_POINTS = 2500;
 const TILE_URL = 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
@@ -341,6 +342,8 @@ function InteractiveLeafletMap({
         zoom={sharedView.zoom}
         minZoom={MIN_ZOOM}
         maxZoom={MAX_ZOOM}
+        zoomSnap={0.05}
+        zoomDelta={0.5}
         zoomControl={false}
         scrollWheelZoom
         doubleClickZoom={false}
@@ -548,7 +551,11 @@ export default function TrajectoryMap({
     setTooltip(null);
   }, [mapBounds, viewMode]);
 
-  const zoomLabel = `${Math.round(((sharedView.zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100)}%`;
+  const zoomMagnificationPercent = Math.min(
+    MAX_MAGNIFICATION_PERCENT,
+    Math.round((2 ** (sharedView.zoom - DEFAULT_ZOOM)) * 100),
+  );
+  const zoomLabel = `${zoomMagnificationPercent}%`;
 
   return (
     <div className="relative border border-slate-200 bg-white/95 shadow-md rounded-xl overflow-hidden flex flex-col h-[520px]">
@@ -566,17 +573,17 @@ export default function TrajectoryMap({
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1 bg-slate-100 border border-slate-200 rounded p-0.5 shadow-xs">
             <button
-              onClick={() => setSharedView((prev) => ({ ...prev, zoom: Math.min(MAX_ZOOM, prev.zoom + 1) }))}
+              onClick={() => setSharedView((prev) => ({ ...prev, zoom: Math.min(MAX_ZOOM, prev.zoom + 0.5) }))}
               className="p-1 text-slate-500 hover:text-sky-600 hover:bg-sky-50 rounded cursor-pointer transition"
-              title="Zoom In"
+              title="Zoom In (up to 20000%)"
             >
               <ZoomIn className="w-4 h-4" />
             </button>
-            <span className="text-xs font-mono px-1 font-semibold text-sky-600 w-12 text-center select-none">
+            <span className="text-xs font-mono px-1 font-semibold text-sky-600 min-w-[78px] text-center select-none">
               {zoomLabel}
             </span>
             <button
-              onClick={() => setSharedView((prev) => ({ ...prev, zoom: Math.max(MIN_ZOOM, prev.zoom - 1) }))}
+              onClick={() => setSharedView((prev) => ({ ...prev, zoom: Math.max(MIN_ZOOM, prev.zoom - 0.5) }))}
               className="p-1 text-slate-500 hover:text-sky-600 hover:bg-sky-50 rounded cursor-pointer transition"
               title="Zoom Out"
             >
