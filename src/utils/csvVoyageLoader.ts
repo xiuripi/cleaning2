@@ -1,8 +1,75 @@
 import { AISPoint } from '../types';
 import { parseFlexibleDate } from './dateParsing';
 
+const HEADER_SCAN_ROWS = 12;
+const REQUIRED_HEADERS = ['mmsi', 'postime', 'lon', 'lat'];
+const POINT_COLUMN_ALIASES: Record<string, string[]> = {
+  mmsi: ['mmsi'],
+  postime: ['postime', 'time', 'timestamp', 'date', 'datetime'],
+  lon: ['lon', 'longitude', 'lng', 'x'],
+  lat: ['lat', 'latitude', 'y'],
+  rid: ['rid', 'row_id', 'record_id', 'point_id', 'data_id', 'id'],
+  sog: ['sog', 'speed', 'sog_knots', 'sog_kts'],
+  cog: ['cog', 'course'],
+  heading: ['heading', 'hdg'],
+};
+
 const normalizeColumnName = (key: string) =>
   key.replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+
+const getCanonicalHeader = (key: string) => {
+  const normalized = normalizeColumnName(key);
+
+  for (const [canonical, aliases] of Object.entries(POINT_COLUMN_ALIASES)) {
+    if (aliases.includes(normalized)) {
+      return canonical;
+    }
+  }
+
+  return normalized;
+};
+
+const detectHeaderRowIndex = (rows: string[][]) => {
+  let bestIndex = -1;
+  let bestScore = -1;
+
+  rows.slice(0, HEADER_SCAN_ROWS).forEach((row, index) => {
+    const uniqueHeaders = new Set(row.map((cell) => getCanonicalHeader(cell)));
+    const requiredMatches = REQUIRED_HEADERS.filter((header) => uniqueHeaders.has(header)).length;
+    const score = uniqueHeaders.size + requiredMatches * 4;
+
+    if (requiredMatches >= 3 && score > bestScore) {
+      bestScore = score;
+      bestIndex = index;
+    }
+  });
+
+  return bestIndex;
+};
+
+const buildCanonicalHeaders = (row: string[]) =>
+  row.map((cell, index) => getCanonicalHeader(cell) || `col_${index}`);
+
+const decodeCsvSample = (sample: Uint8Array, encoding: string) => {
+  try {
+    return new TextDecoder(encoding).decode(sample);
+  } catch {
+    return '';
+  }
+};
+
+const countReplacementCharacters = (text: string) => (text.match(/\uFFFD/g) ?? []).length;
+
+const detectCsvEncoding = async (file: File) => {
+  const sampleBuffer = await file.slice(0, Math.min(file.size, 64 * 1024)).arrayBuffer();
+  const sample = new Uint8Array(sampleBuffer);
+  const utf8Text = decodeCsvSample(sample, 'utf-8');
+  const gbText = decodeCsvSample(sample, 'gb18030');
+
+  return countReplacementCharacters(gbText) < countReplacementCharacters(utf8Text)
+    ? 'gb18030'
+    : 'utf-8';
+};
 
 const splitCsvLine = (line: string) => {
   const values: string[] = [];
@@ -98,25 +165,36 @@ export async function loadVoyagePointsFromCsv(
   },
 ) {
   const reader = file.stream().getReader();
-  const decoder = new TextDecoder('utf-8');
+  const decoder = new TextDecoder(await detectCsvEncoding(file));
   const points: AISPoint[] = [];
   const targetMmsi = String(options.mmsi);
   const startMs = options.startTime?.getTime();
   const endMs = options.endTime?.getTime();
 
   let headers: string[] | null = null;
+  const headerCandidates: string[][] = [];
   let buffer = '';
   let rowIndex = 0;
 
-  const processLine = (rawLine: string) => {
-    if (!rawLine.trim()) return;
+  const processValues = (values: string[]) => {
+    if (!values.some((value) => value.trim() !== '')) return;
 
     if (!headers) {
-      headers = splitCsvLine(rawLine).map(normalizeColumnName);
+      headerCandidates.push(values);
+      if (headerCandidates.length >= HEADER_SCAN_ROWS) {
+        const headerRowIndex = detectHeaderRowIndex(headerCandidates);
+        if (headerRowIndex !== -1) {
+          headers = buildCanonicalHeaders(headerCandidates[headerRowIndex]);
+          for (let i = headerRowIndex + 1; i < headerCandidates.length; i++) {
+            processValues(headerCandidates[i]);
+          }
+          headerCandidates.length = 0;
+        }
+      }
       return;
     }
 
-    const parsed = parsePointRow(buildRowObject(headers, splitCsvLine(rawLine)), rowIndex);
+    const parsed = parsePointRow(buildRowObject(headers, values), rowIndex);
     rowIndex++;
 
     if (!parsed) return;
@@ -137,7 +215,7 @@ export async function loadVoyagePointsFromCsv(
     buffer = done ? '' : (lines.pop() ?? '');
 
     for (const line of lines) {
-      processLine(line);
+      processValues(splitCsvLine(line));
     }
 
     if (done) {
@@ -146,7 +224,20 @@ export async function loadVoyagePointsFromCsv(
   }
 
   if (buffer.trim()) {
-    processLine(buffer);
+    processValues(splitCsvLine(buffer));
+  }
+
+  if (!headers) {
+    const headerRowIndex = detectHeaderRowIndex(headerCandidates);
+    if (headerRowIndex === -1) {
+      await reader.cancel().catch(() => {});
+      return [];
+    }
+
+    headers = buildCanonicalHeaders(headerCandidates[headerRowIndex]);
+    for (let i = headerRowIndex + 1; i < headerCandidates.length; i++) {
+      processValues(headerCandidates[i]);
+    }
   }
 
   await reader.cancel().catch(() => {});
