@@ -611,10 +611,6 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
 
     try {
       const isCsv = file.name.toLowerCase().endsWith('.csv');
-      const result = isCsv
-        ? await parseCsvFile(file, type)
-        : await parseWorkbookFile(file, type);
-
       const nextData: ImportedDataState = {
         berthCalls: importedDataRef.current.berthCalls,
         originalPoints: importedDataRef.current.originalPoints,
@@ -654,6 +650,10 @@ export default function FileImporter({ onDataImported }: FileImporterProps) {
         );
         return;
       }
+
+      const result = isCsv
+        ? await parseCsvFile(file, type)
+        : await parseWorkbookFile(file, type);
 
       if ('analyses' in result) {
         nextData.voyageAnalyses = result.analyses;

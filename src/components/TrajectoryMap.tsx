@@ -68,7 +68,7 @@ const MAX_HOVER_POINTS = 1200;
 const MAX_WANDERING_MARKERS = 450;
 const MAX_VIEW_LAT_SPAN = 6.5;
 const MAX_VIEW_LON_SPAN = 5.8;
-const TILE_URL = 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+const TILE_URL = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
 const TILE_ATTRIBUTION = '&copy; OpenStreetMap contributors &copy; CARTO';
 
 function samplePoints(points: AISPoint[], maxPoints: number) {
@@ -594,7 +594,7 @@ export default function TrajectoryMap({
         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <div className="flex items-center gap-2">
             <Compass className="w-5 h-5 text-sky-600" />
-            <span className="text-sm font-semibold text-slate-800">Port Focus Basemap / East China Coast</span>
+            <span className="text-sm font-semibold text-slate-800">CARTO Voyager Basemap / East China Coast</span>
           </div>
           <span className="px-2 py-0.5 text-[10px] font-mono bg-slate-100 text-slate-600 border border-slate-200 rounded w-fit sm:ml-2">
             WEB MERCATOR / EAST CHINA PORT LOCK
@@ -634,7 +634,7 @@ export default function TrajectoryMap({
           <div className="hidden md:flex items-center gap-1 bg-slate-50 border border-slate-200 text-slate-500 rounded p-1 text-xs font-mono uppercase tracking-wide">
             <span className="px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 text-emerald-700 font-bold border border-emerald-200">START</span>
             <span className="px-1.5 py-0.5 rounded text-[10px] bg-rose-50 text-rose-700 font-bold border border-rose-200">END</span>
-            <span className="px-1.5 py-0.5 rounded text-[10px] bg-sky-50 text-sky-700 font-bold border border-sky-200">STANDARD TILE</span>
+            <span className="px-1.5 py-0.5 rounded text-[10px] bg-sky-50 text-sky-700 font-bold border border-sky-200">VOYAGER TILE</span>
           </div>
         </div>
       </div>
@@ -705,7 +705,7 @@ export default function TrajectoryMap({
         </div>
 
         <div className="absolute bottom-4 left-4 z-[600] px-2.5 py-1 bg-white/90 border border-slate-200 rounded text-[9px] font-mono text-slate-500 shadow-sm backdrop-blur-md">
-          Base Tiles: CARTO Light / Locked to East China Coast
+          Base Tiles: CARTO Voyager / East China Coast
         </div>
       </div>
 

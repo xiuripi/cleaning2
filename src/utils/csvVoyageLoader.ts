@@ -14,6 +14,15 @@ const POINT_COLUMN_ALIASES: Record<string, string[]> = {
   heading: ['heading', 'hdg'],
 };
 
+type CsvFileRuntime = {
+  encodingPromise: Promise<string>;
+  pointsByMmsi: Map<string, Promise<AISPoint[]>>;
+};
+
+const fileRuntimeCache = new Map<string, CsvFileRuntime>();
+
+const buildFileCacheKey = (file: File) => `${file.name}:${file.size}:${file.lastModified}`;
+
 const normalizeColumnName = (key: string) =>
   key.replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[\s-]+/g, '_');
 
@@ -82,7 +91,7 @@ const splitCsvLine = (line: string) => {
     if (char === '"') {
       if (inQuotes && line[i + 1] === '"') {
         current += '"';
-        i++;
+        i += 1;
       } else {
         inQuotes = !inQuotes;
       }
@@ -112,6 +121,38 @@ const parseNumberValue = (value: unknown, fallback = 0) => {
   }
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const lowerBoundByTime = (points: AISPoint[], targetMs: number) => {
+  let left = 0;
+  let right = points.length;
+
+  while (left < right) {
+    const mid = (left + right) >> 1;
+    if (points[mid].postime.getTime() < targetMs) {
+      left = mid + 1;
+    } else {
+      right = mid;
+    }
+  }
+
+  return left;
+};
+
+const upperBoundByTime = (points: AISPoint[], targetMs: number) => {
+  let left = 0;
+  let right = points.length;
+
+  while (left < right) {
+    const mid = (left + right) >> 1;
+    if (points[mid].postime.getTime() <= targetMs) {
+      left = mid + 1;
+    } else {
+      right = mid;
+    }
+  }
+
+  return left;
 };
 
 const parsePointRow = (rawRow: Record<string, unknown>, rowIndex: number): AISPoint | null => {
@@ -156,28 +197,35 @@ const parsePointRow = (rawRow: Record<string, unknown>, rowIndex: number): AISPo
   };
 };
 
-export async function loadVoyagePointsFromCsv(
-  file: File,
-  options: {
-    mmsi: string | number;
-    startTime?: Date;
-    endTime?: Date;
-  },
-) {
-  const reader = file.stream().getReader();
-  const decoder = new TextDecoder(await detectCsvEncoding(file));
-  const points: AISPoint[] = [];
-  const targetMmsi = String(options.mmsi);
-  const startMs = options.startTime?.getTime();
-  const endMs = options.endTime?.getTime();
+const getFileRuntime = (file: File) => {
+  const cacheKey = buildFileCacheKey(file);
+  const cached = fileRuntimeCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
 
+  const runtime: CsvFileRuntime = {
+    encodingPromise: detectCsvEncoding(file),
+    pointsByMmsi: new Map<string, Promise<AISPoint[]>>(),
+  };
+
+  fileRuntimeCache.set(cacheKey, runtime);
+  return runtime;
+};
+
+async function scanPointsForMmsi(file: File, encoding: string, targetMmsi: string) {
+  const reader = file.stream().getReader();
+  const decoder = new TextDecoder(encoding);
+  const points: AISPoint[] = [];
   let headers: string[] | null = null;
   const headerCandidates: string[][] = [];
   let buffer = '';
   let rowIndex = 0;
 
   const processValues = (values: string[]) => {
-    if (!values.some((value) => value.trim() !== '')) return;
+    if (!values.some((value) => value.trim() !== '')) {
+      return;
+    }
 
     if (!headers) {
       headerCandidates.push(values);
@@ -195,14 +243,15 @@ export async function loadVoyagePointsFromCsv(
     }
 
     const parsed = parsePointRow(buildRowObject(headers, values), rowIndex);
-    rowIndex++;
+    rowIndex += 1;
 
-    if (!parsed) return;
-    if (String(parsed.mmsi) !== targetMmsi) return;
+    if (!parsed) {
+      return;
+    }
 
-    const time = parsed.postime.getTime();
-    if (startMs !== undefined && time < startMs) return;
-    if (endMs !== undefined && time > endMs) return;
+    if (String(parsed.mmsi) !== targetMmsi) {
+      return;
+    }
 
     points.push(parsed);
   };
@@ -229,18 +278,64 @@ export async function loadVoyagePointsFromCsv(
 
   if (!headers) {
     const headerRowIndex = detectHeaderRowIndex(headerCandidates);
-    if (headerRowIndex === -1) {
-      await reader.cancel().catch(() => {});
-      return [];
-    }
-
-    headers = buildCanonicalHeaders(headerCandidates[headerRowIndex]);
-    for (let i = headerRowIndex + 1; i < headerCandidates.length; i++) {
-      processValues(headerCandidates[i]);
+    if (headerRowIndex !== -1) {
+      headers = buildCanonicalHeaders(headerCandidates[headerRowIndex]);
+      for (let i = headerRowIndex + 1; i < headerCandidates.length; i++) {
+        processValues(headerCandidates[i]);
+      }
     }
   }
 
   await reader.cancel().catch(() => {});
 
-  return points.sort((a, b) => a.postime.getTime() - b.postime.getTime());
+  return points.sort(
+    (a, b) => a.postime.getTime() - b.postime.getTime() || (a.originalIndex ?? 0) - (b.originalIndex ?? 0),
+  );
+}
+
+async function getParsedMmsiPoints(file: File, targetMmsi: string) {
+  const runtime = getFileRuntime(file);
+  const cached = runtime.pointsByMmsi.get(targetMmsi);
+  if (cached) {
+    return cached;
+  }
+
+  const buildPromise = (async () => {
+    const encoding = await runtime.encodingPromise;
+    return scanPointsForMmsi(file, encoding, targetMmsi);
+  })();
+
+  runtime.pointsByMmsi.set(targetMmsi, buildPromise);
+
+  try {
+    return await buildPromise;
+  } catch (error) {
+    runtime.pointsByMmsi.delete(targetMmsi);
+    throw error;
+  }
+}
+
+export async function loadVoyagePointsFromCsv(
+  file: File,
+  options: {
+    mmsi: string | number;
+    startTime?: Date;
+    endTime?: Date;
+  },
+) {
+  const targetPoints = await getParsedMmsiPoints(file, String(options.mmsi));
+  if (targetPoints.length === 0) {
+    return [];
+  }
+
+  const startMs = options.startTime?.getTime();
+  const endMs = options.endTime?.getTime();
+  const startIndex = startMs !== undefined ? lowerBoundByTime(targetPoints, startMs) : 0;
+  const endIndex = endMs !== undefined ? upperBoundByTime(targetPoints, endMs) : targetPoints.length;
+
+  if (startIndex >= endIndex) {
+    return [];
+  }
+
+  return targetPoints.slice(startIndex, endIndex);
 }
